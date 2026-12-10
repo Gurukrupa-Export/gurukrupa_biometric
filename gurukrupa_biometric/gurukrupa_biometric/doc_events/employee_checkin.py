@@ -1,20 +1,19 @@
 # # Copyright (c) 2019, Frappe Technologies Pvt. Ltd. and contributors
 # # For license information, please see license.txt
 
-from hrms.hr.doctype.shift_assignment.shift_assignment import get_employee_shift_timings
-from frappe.utils import cint, add_to_date, get_datetime, get_datetime_str
-import frappe
-from frappe import _
-from frappe.model.document import Document
-from frappe.utils import cint, get_datetime
-import requests
-from datetime import datetime,timedelta
+from datetime import datetime, timedelta
 from itertools import groupby
+
+import frappe
+import requests
+from frappe.query_builder import Order
+from frappe.query_builder.functions import Date
+from frappe.utils import cint, get_datetime
+from hrms.hr.doctype.shift_assignment.shift_assignment import get_employee_shift_timings
+
 
 @frappe.whitelist()
 def fetch_and_save_biometric_data():
-	# now = datetime.now()
-	# today_date = now.strftime("%Y-%m-%d")
 	today_date = datetime.now().date()
 	settings = frappe.get_cached_doc("Biometric Settings", "Biometric Settings")
 
@@ -36,8 +35,12 @@ def fetch_and_save_biometric_data():
 	checkin_from_date = frappe.utils.formatdate(from_date, "yyyy-mm-dd")
 	checkin_to_date = frappe.utils.formatdate(to_date, "yyyy-mm-dd")
 
-	checkin_doc = frappe.db.sql(f""" SELECT employee,time FROM `tabEmployee Checkin`
-					WHERE DATE(time) between '{checkin_from_date}' and '{checkin_to_date}' """,as_dict=1) 
+	EmployeeCheckin = frappe.qb.DocType("Employee Checkin")
+	checkin_doc = (
+		frappe.qb.from_(EmployeeCheckin)
+		.select(EmployeeCheckin.employee, EmployeeCheckin.time)
+		.where(Date(EmployeeCheckin.time).between(checkin_from_date, checkin_to_date))
+	).run(as_dict=True)
 	if checkin_doc:
 		for k in checkin_doc:
 			exist_emp_name.append(f'{k["employee"]}/{k["time"]}')
@@ -62,9 +65,7 @@ def fetch_and_save_biometric_data():
 		if response.status_code == 200:
 			# Parse the response JSON
 			data = response.json()["event-ta"]
-			# data = response.json()["event-ta"]
-			# Iterate over the logs and save them to "Biometric Data" DocType
-			
+
 			for log in data:
 				skip = validate_time_threshold(log, checkin_from_date, checkin_to_date)
 				if skip:
@@ -90,12 +91,24 @@ def fetch_and_save_biometric_data():
 				shift_det = get_employee_shift_timings(employee_name, get_datetime(log_date), True)[1]
 				
 				if get_datetime(log_date) > shift_det.actual_start and get_datetime(log_date) < shift_det.actual_end:
-					if frappe.db.sql(f"""select log_type  from `tabEmployee Checkin` tec where employee = '{employee_name}' and DATE(time)='{log_date.split(' ')[0]}'""",as_dict=1) == []:
+					same_day_checkin = (
+						frappe.qb.from_(EmployeeCheckin)
+						.select(EmployeeCheckin.log_type)
+						.where(EmployeeCheckin.employee == employee_name)
+						.where(Date(EmployeeCheckin.time) == log_date.split(" ")[0])
+						.limit(1)
+					).run(as_dict=True)
+					if not same_day_checkin:
 						log_type = 'IN'
 					else:
-						employee_chekin_data = frappe.db.sql(
-						f"""SELECT log_type  from `tabEmployee Checkin` tec where employee ='{employee_name}' and time < '{log_date}' ORDER BY time DESC """
-						,as_dict=1)
+						employee_chekin_data = (
+							frappe.qb.from_(EmployeeCheckin)
+							.select(EmployeeCheckin.log_type)
+							.where(EmployeeCheckin.employee == employee_name)
+							.where(EmployeeCheckin.time < log_date)
+							.orderby(EmployeeCheckin.time, order=Order.desc)
+							.limit(1)
+						).run(as_dict=True)
 
 						if len(employee_chekin_data) == 0: log_type = 'IN'
 						else:
@@ -122,27 +135,6 @@ def fetch_and_save_biometric_data():
 	except requests.exceptions.RequestException as e:
 		frappe.log_error(frappe.get_traceback(),e)
 	
-
-# @frappe.whitelist()
-# def set_unique_id():
-# 	session = requests.Session()
-# 	aws_api = frappe.db.get_value('Biometric Settings','Biometric Settings','aws_api')
-# 	response = session.get(f'http://{aws_api}')
-# 	data_list = response.json()
-# 	for i in data_list:
-# 		try:
-			
-# 			employee_name = frappe.db.get_value('Employee',{'attendance_device_id':i['punch_id']},'name')
-# 			datetime_obj = datetime.strptime(i['log_time'],'%a, %d %b %Y %H:%M:%S GMT')
-
-# 			if frappe.db.get_value('Employee Checkin',{'time':datetime.strftime(datetime_obj,"%Y-%m-%d %H:%M"),'employee':employee_name},'custom_unique_id'): 
-# 				continue
-
-# 			emp_record = frappe.db.get_value('Employee Checkin',{'time':datetime.strftime(datetime_obj,"%Y-%m-%d %H:%M"),'employee':employee_name},'name')
-# 			frappe.db.set_value('Employee Checkin',emp_record,'custom_unique_id',i['id'])
-# 		except:
-# 			continue
-
 
 @frappe.whitelist()
 def validate_data():
@@ -173,11 +165,15 @@ def validate_time_threshold(log, checkin_from_date, checkin_to_date):
 	time_threshold = frappe.db.get_value('Biometric Settings','Biometric Settings','time_threshold')
 	employee = frappe.db.get_value("Employee",{"attendance_device_id":log["userid"],"status": "Active"},"name")
 	if employee:
-		last_punch = frappe.db.sql(f""" SELECT time FROM `tabEmployee Checkin`
-                        WHERE employee = '{employee}'
-							  and DATE(time) between '{checkin_from_date}' and '{checkin_to_date}'
-						order by time desc
-						""",as_dict=1)
+		EmployeeCheckin = frappe.qb.DocType("Employee Checkin")
+		last_punch = (
+			frappe.qb.from_(EmployeeCheckin)
+			.select(EmployeeCheckin.time)
+			.where(EmployeeCheckin.employee == employee)
+			.where(Date(EmployeeCheckin.time).between(checkin_from_date, checkin_to_date))
+			.orderby(EmployeeCheckin.time, order=Order.desc)
+			.limit(1)
+		).run(as_dict=True)
 	
 		if last_punch:
 			try:
@@ -242,60 +238,102 @@ def set_skip_attendance_check():
 		to_date = today
 		from_date = today - timedelta(days=day_threshold)
 
-	# Fetch checkins within range
 	logs = get_employee_checkins(from_date, to_date)
+	if not logs:
+		return
 
+	submitted_attendance = get_submitted_attendance_map(logs, from_date, to_date)
+
+	cancelled_attendance = set()
+	failed_attendance = set()
+	for attendance in set(submitted_attendance.values()):
+		try:
+			frappe.get_doc("Attendance", attendance).cancel()
+			cancelled_attendance.add(attendance)
+		except Exception:
+			failed_attendance.add(attendance)
+			frappe.log_error(
+				title="Skip Attendance Check - Attendance cancel failed",
+				message=frappe.get_traceback(),
+			)
+
+	checkins_to_reset = []
+	checkins_to_unlink = []
 	for log in logs:
-		emp_checkin = log.name
-		employee = log.employee
-		attendance_date = log.time.date()
+		day_attendance = submitted_attendance.get((log.employee, log.time.date()))
+		if day_attendance in failed_attendance:
+			# Keep the skip flag so the next run retries this check-in.
+			continue
 
-		# attendance = get_marked_attendance_dates_between(employee, attendance_date)
-		
-		# if attendance:
-		# 	frappe.db.set_value("Attendance", attendance, "docstatus", 2) # Cancel attendance
-		# if emp_checkin:
-		# 	frappe.db.set_value("Employee Checkin", emp_checkin, "skip_auto_attendance", 0) # Reset skip
-		# 	frappe.db.set_value("Employee Checkin", emp_checkin, "attendance", "") # Reset attendance
-		attendance = get_marked_attendance_dates_between(employee, attendance_date)
-		
-		if attendance and attendance.docstatus == 1:
-			frappe.db.set_value("Attendance", attendance.name, "docstatus", 2) # Cancel attendance
-		if emp_checkin:
-			frappe.db.set_value("Employee Checkin", emp_checkin, "skip_auto_attendance", 0) # Reset skip
-			if log.attendance: 
-				attendance_docstatus = frappe.db.get_value("Attendance", { "name": log.attendance}, ["name", "docstatus"], as_dict=True)
-				if attendance_docstatus.docstatus == 2:
-					frappe.db.set_value("Employee Checkin", emp_checkin, "attendance", "")
+		checkins_to_reset.append(log.name)
+		if log.attendance and (
+			log.attendance in cancelled_attendance or log.attendance_docstatus == 2
+		):
+			checkins_to_unlink.append(log.name)
+
+	if checkins_to_reset:
+		frappe.db.set_value(
+			"Employee Checkin", {"name": ("in", checkins_to_reset)}, "skip_auto_attendance", 0
+		)
+	if checkins_to_unlink:
+		frappe.db.set_value("Employee Checkin", {"name": ("in", checkins_to_unlink)}, "attendance", None)
 
 	frappe.db.commit()
 
-def get_employee_checkins(from_date,to_date):
-    employee_checkins = frappe.db.sql("""
-		SELECT 
-  			te.name, te.employee, te.log_type, te.time, 
-     		te.shift, te.skip_auto_attendance, te.attendance, ta.docstatus AS attendance_docstatus
-		FROM 
-  			`tabEmployee Checkin` as te
-		Left JOIN
-			`tabAttendance` as ta ON ta.name = te.attendance
-		WHERE 
-  			DATE(te.time) BETWEEN %(from_date)s AND %(to_date)s
-			AND te.skip_auto_attendance = 1
-		ORDER BY employee, time
-	""", {"from_date": from_date, "to_date": to_date}, as_dict=True)
-    
-    return employee_checkins
+
+def get_submitted_attendance_map(logs, from_date, to_date):
+	"""Return {(employee, attendance_date): attendance name} of submitted Attendance for the given check-ins."""
+	employees = list({log.employee for log in logs})
+	checkin_days = {(log.employee, log.time.date()) for log in logs}
+
+	attendance_records = frappe.get_all(
+		"Attendance",
+		filters=[
+			["employee", "in", employees],
+			["attendance_date", "between", [from_date, to_date]],
+			["docstatus", "=", 1],
+		],
+		fields=["name", "employee", "attendance_date"],
+	)
+
+	submitted_attendance = {}
+	for record in attendance_records:
+		key = (record.employee, record.attendance_date)
+		if key in checkin_days:
+			submitted_attendance[key] = record.name
+
+	return submitted_attendance
+
+
+def get_employee_checkins(from_date, to_date):
+	EmployeeCheckin = frappe.qb.DocType("Employee Checkin")
+	Attendance = frappe.qb.DocType("Attendance")
+
+	return (
+		frappe.qb.from_(EmployeeCheckin)
+		.left_join(Attendance)
+		.on(Attendance.name == EmployeeCheckin.attendance)
+		.select(
+			EmployeeCheckin.name,
+			EmployeeCheckin.employee,
+			EmployeeCheckin.log_type,
+			EmployeeCheckin.time,
+			EmployeeCheckin.shift,
+			EmployeeCheckin.skip_auto_attendance,
+			EmployeeCheckin.attendance,
+			Attendance.docstatus.as_("attendance_docstatus"),
+		)
+		.where(Date(EmployeeCheckin.time).between(from_date, to_date))
+		.where(EmployeeCheckin.skip_auto_attendance == 1)
+		.orderby(EmployeeCheckin.employee)
+		.orderby(EmployeeCheckin.time)
+	).run(as_dict=True)
+
 
 def get_marked_attendance_dates_between(employee, date):
-    attendance = frappe.db.get_value(
-        "Attendance",
-        {
-            "employee": employee,
-            "attendance_date": date,
-            "docstatus": ("<", 2)
-        },
-        ["name", "docstatus"],
-        as_dict=True
-    )
-    return attendance
+	return frappe.db.get_value(
+		"Attendance",
+		{"employee": employee, "attendance_date": date, "docstatus": ("<", 2)},
+		["name", "docstatus"],
+		as_dict=True,
+	)
