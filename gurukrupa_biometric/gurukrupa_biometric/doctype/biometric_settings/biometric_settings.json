@@ -15,6 +15,7 @@
   "time_threshold",
   "column_break_ttpt",
   "day_threshold",
+  "last_successful_sync_till",
   "section_break_bjyt",
   "validate_employee_checkin",
   "section_break_etlt",
@@ -36,7 +37,7 @@
   },
   {
    "fieldname": "biometric_api_key",
-   "fieldtype": "Data",
+   "fieldtype": "Password",
    "label": "Biometric API Key"
   },
   {
@@ -88,6 +89,14 @@
    "label": "Day Threshold(In Days)"
   },
   {
+   "description": "Set by the scheduled sync after a run with no failed rows. When it is older than the Day Threshold window, the next run fetches from this date.",
+   "fieldname": "last_successful_sync_till",
+   "fieldtype": "Datetime",
+   "label": "Last Successful Sync Till",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
    "fieldname": "section_break_bjyt",
    "fieldtype": "Section Break"
   },
@@ -131,7 +140,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2024-09-28 12:21:07.992924",
+ "modified": "2026-12-15 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Gurukrupa Biometric",
  "name": "Biometric Settings",

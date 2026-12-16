@@ -1,0 +1,4 @@
+[pre_model_sync]
+
+[post_model_sync]
+gurukrupa_biometric.patches.migrate_biometric_api_key_to_password
